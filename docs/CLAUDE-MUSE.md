@@ -21,6 +21,16 @@ Claude Code ──> tools/muse_send.py ──> MuseBridge（本机 127.0.0.1）
 - 纯出图、出视频：MuseBridge 直接把成品取回本机，`/v1/images/generations`、`/v1/videos`。
 - 要 Muse 读写你电脑上的文件：Muse 那边得先接好一个文件连接器（我们用的是 [MuseLink](https://github.com/Aenvo/MuseLink)），而且任务要发到接了连接器的那个号上。
 
+## 原理
+
+muse.ai 没有官方 API。MuseBridge 在你电脑后台开一个看不见的 Chrome，替你操作 Muse 网页：
+
+1. 你在它弹出的窗口里登录一次 Muse，它通过 Chrome 调试协议（CDP）读到登录 Cookie（包括网页脚本读不到的 HttpOnly 那几个），存在本机 `data/`。
+2. 收到一个请求，它给这个号开一个标签页，打开 `muse.ai/thread/new` 新建对话，把任务填进输入框，点发送。
+3. 它盯着页面：停止按钮消失、回复文字不再变化，就当回复结束，把文字取下来；有图片或视频附件就在页面里下载回来存到本地。
+4. 对外提供 OpenAI 兼容接口（`/v1/chat/completions`、`/v1/images/generations`，另有 `/v1/videos`），任何会调 OpenAI 的程序改个地址就能用。
+5. 一个号可以同时开几个标签页，每个标签页一个对话，所以一个号就能并发；多个号之间按策略分配。
+
 ## 我们改了什么
 
 1. **把任务钉在指定的号上。** 请求里写 `"user": "acc:<账号 id 或备注名>"`，这个任务只走这个号，忙就排队，不会被分到别的号。为什么需要：只有接了文件连接器的那个号能写你的电脑，分到别的号上的任务会失败，或者更糟，说做完了其实没做。改动在 `src/muse2api/accounts/pool.py`，测试在 `tests/test_pool.py`。
