@@ -130,3 +130,25 @@ async def test_other_upstream_errors_still_cool_down(tmp_path):
         async with pool.lease():
             raise UpstreamError("browser error")
     assert pool.get("a0").status == AccountStatus.COOLING
+
+
+async def test_acc_hint_pins_one_account(tmp_path):
+    pool = await _pool(tmp_path, n=3, strategy="lru")
+    for _ in range(4):
+        acc = await pool.acquire(hint="acc:a2")
+        assert acc.id == "a2"
+        await pool.release(acc)
+    pool.get("a1").label = "work"
+    acc = await pool.acquire(hint="acc:work")
+    assert acc.id == "a1"
+    await pool.release(acc)
+
+
+async def test_acc_hint_waits_instead_of_falling_over(tmp_path):
+    pool = await _pool(tmp_path, n=2)
+    held = await pool.acquire(hint="acc:a0")
+    with pytest.raises(NoAccountAvailable, match="busy"):
+        await pool.acquire(hint="acc:a0")
+    await pool.release(held)
+    with pytest.raises(NoAccountAvailable):
+        await pool.acquire(hint="acc:nobody")

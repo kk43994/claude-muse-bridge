@@ -141,7 +141,8 @@ class AccountPool:
         }
 
     # ---- scheduling ----
-    def _candidates(self, exclude: Iterable[str]) -> tuple[list[Account], bool, float | None]:
+    def _candidates(self, exclude: Iterable[str],
+                    pinned: str | None = None) -> tuple[list[Account], bool, float | None]:
         """Returns (free candidates, whether a usable account is merely busy, and the
         earliest time a cooling account comes back, if any)."""
         now = time.time()
@@ -149,6 +150,9 @@ class AccountPool:
         free, busy, back_at = [], False, None
         for acc in self._accounts.values():
             if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID:
+                continue
+            # Local patch: hint "acc:<id or label>" pins the request to that one account.
+            if pinned and pinned not in (acc.id, acc.label):
                 continue
             if not acc.is_available(now):  # cooling down
                 back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
@@ -167,10 +171,11 @@ class AccountPool:
 
     async def acquire(self, *, exclude: Iterable[str] = (), hint: str | None = None) -> Account:
         exclude = tuple(exclude)
+        pinned = hint[4:] if hint and hint.startswith("acc:") else None
         deadline = time.monotonic() + self.acquire_timeout
         async with self._cond:
             while True:
-                free, busy, back_at = self._candidates(exclude)
+                free, busy, back_at = self._candidates(exclude, pinned)
                 if free:
                     acc = self.strategy.choose(free, hint)
                     self._inflight[acc.id] += 1
