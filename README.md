@@ -1,3 +1,7 @@
+> **这是 [kk43994/claude-muse-bridge](https://github.com/kk43994/claude-muse-bridge)：[DaBinBinah/muse-bridge](https://github.com/DaBinBinah/muse-bridge) 的 fork。**
+> 加了三样东西：本地 Claude Code 直接给 Muse 派活、同时开几个对话一起跑（`tools/muse_send.py` + `claude/muse-dispatch` 技能），任务钉在指定的号上（`"user": "acc:<号>"`），出图取原图而不是 498px 缩略图。
+> 用法和实测踩的坑见 **[docs/CLAUDE-MUSE.md](docs/CLAUDE-MUSE.md)**。下面是原项目的说明。
+
 <p align="center">
   <img src="docs/logo.svg" width="88" alt="MuseBridge Logo">
 </p>
