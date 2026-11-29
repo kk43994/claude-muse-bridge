@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import logging
 import re
 import time
@@ -813,6 +814,76 @@ class BrowserDriver(MuseDriver):
         return MediaResult(data=base64.b64decode(res["b64"]), mime=mime, kind=kind,
                            width=att.get("w") or None, height=att.get("h") or None)
 
+    # Local patch, ported from czg86389-hub/muse2api v1.6.12 (#62, MIT): since
+    # 2026-11-19 muse.ai shows only a ~498px thumbnail in chat; the original loads
+    # when the image viewer opens. Open it, take the largest loaded picture, close it.
+    _OPEN_VIEWER_JS = r"""(function(src){
+      var img=[...document.querySelectorAll('img')].find(function(m){return (m.currentSrc||m.src||'')===src;});
+      if(!img) return 'no-thumbnail';
+      var box=img.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
+      var b=img.closest('button,[role=button]');
+      if(!b||!box||!box.contains(b)) return 'no-button';
+      if(b.disabled||b.getAttribute('aria-disabled')==='true') return 'disabled';
+      b.click(); return 'clicked';
+    })(%s)"""
+    _VIEWER_IMG_JS = r"""(function(src, minW){
+      var best=null;
+      document.querySelectorAll('img').forEach(function(m){
+        var s=m.currentSrc||m.src||'';
+        if(!s||s===src||!m.complete||!(m.naturalWidth>minW)) return;
+        if(m.closest('[data-testid^="hatch-chat-attachment-presentation-"]')) return;
+        var area=m.naturalWidth*m.naturalHeight;
+        if(!best||area>best.area) best={src:s,w:m.naturalWidth,h:m.naturalHeight,area:area};
+      });
+      return best;
+    })(%s, %s)"""
+    _CLOSE_VIEWER_JS = (
+        "(function(){var t=document.activeElement||document.body;"
+        "['keydown','keyup'].forEach(function(k){t.dispatchEvent(new KeyboardEvent(k,"
+        "{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));});return 1;})()"
+    )
+
+    async def _full_image(self, tab: _Tab, att: dict, timeout: float = 20.0) -> dict | None:
+        src = att.get("src") or ""
+        w, h = int(att.get("w") or 0), int(att.get("h") or 0)
+        if not src or not w or max(w, h) >= 1000:
+            return None
+        try:
+            opened = await tab.session.evaluate(self._OPEN_VIEWER_JS % json.dumps(src), timeout=5.0)
+        except CDPError as exc:
+            opened = f"error: {exc}"
+        if opened != "clicked":
+            log.warning("image is a %sx%s thumbnail and the viewer did not open (%s)", w, h, opened)
+            return None
+        best, stable = None, 0
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            try:
+                cur = await tab.session.evaluate(self._VIEWER_IMG_JS % (json.dumps(src), w), timeout=5.0)
+            except CDPError:
+                cur = None
+            if not cur:
+                continue
+            if best and cur["src"] == best["src"]:
+                stable += 1
+            else:
+                best, stable = cur, 0
+            if stable >= 2:
+                break
+        if not best:
+            log.warning("viewer showed nothing larger than the %sx%s thumbnail", w, h)
+            await self._close_viewer(tab)
+            return None
+        log.info("full-size image %sx%s (chat thumbnail %sx%s)", best["w"], best["h"], w, h)
+        return {"src": best["src"], "w": best["w"], "h": best["h"]}
+
+    async def _close_viewer(self, tab: _Tab) -> None:
+        try:
+            await tab.session.evaluate(self._CLOSE_VIEWER_JS, timeout=5.0)
+        except CDPError:
+            pass
+
     async def _generate(self, account: Account, prompt: str, images: list[InputImage],
                         kind: str, timeout: float, on_progress, cancel) -> MediaResult:
         # Media always starts a fresh thread, so keep tabs holding a chat for chats.
@@ -820,6 +891,15 @@ class BrowserDriver(MuseDriver):
         try:
             base = await self._prepare(tab, prompt, images)
             att = await self._wait_media(tab, base, kind, timeout, on_progress, cancel)
+            if kind == "image":
+                full = await self._full_image(tab, att)
+                if full:
+                    try:
+                        return await self._download(tab, {**att, **full}, kind)
+                    except UpstreamError as exc:
+                        log.warning("full-size image download failed, using thumbnail: %s", exc)
+                    finally:
+                        await self._close_viewer(tab)
             return await self._download(tab, att, kind)
         except CDPError as exc:
             await self._close_tab(tab)
